@@ -1,0 +1,105 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: nexus-alerts
+  namespace: monitoring
+  labels:
+    release: prometheus
+spec:
+  groups:
+    - name: nexus.slo
+      interval: 30s
+      rules:
+        # SLO: 99.9% of order placements succeed
+        - alert: OrderPlacementErrorRateHigh
+          expr: |
+            (
+              sum(rate(http_requests_total{service="order-service",status=~"5.."}[5m]))
+              /
+              sum(rate(http_requests_total{service="order-service"}[5m]))
+            ) > 0.001
+          for: 2m
+          labels:
+            severity: critical
+            team: backend
+          annotations:
+            summary: "Order placement error rate exceeds SLO (0.1%)"
+            description: "Current error rate: {{ $value | humanizePercentage }}"
+            runbook: "https://wiki.nexus.io/runbooks/order-service-errors"
+
+        # SLO: p99 latency < 500ms
+        - alert: OrderServiceLatencyHigh
+          expr: |
+            histogram_quantile(0.99,
+              sum(rate(http_request_duration_seconds_bucket{service="order-service"}[5m])) by (le)
+            ) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Order service p99 latency > 500ms"
+            description: "p99 latency is {{ $value | humanizeDuration }}"
+
+        # Kafka consumer lag
+        - alert: KafkaConsumerLagCritical
+          expr: |
+            kafka_consumergroup_lag{consumergroup="notification-service"} > 10000
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Kafka consumer lag too high for notification-service"
+            description: "Lag: {{ $value }} messages. Notifications are delayed."
+
+        # Inventory reservation failures
+        - alert: InventoryReservationFailureRate
+          expr: |
+            sum(rate(inventory_reservation_failed_total[5m]))
+            /
+            sum(rate(inventory_reservation_total[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "High inventory reservation failure rate (>5%)"
+
+        # Redlock acquisition failures
+        - alert: RedlockAcquisitionFailures
+          expr: |
+            rate(redlock_acquisition_failed_total[5m]) > 1
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Redlock failing to acquire locks — potential contention or Redis issue"
+
+        # Payment idempotency conflicts
+        - alert: PaymentIdempotencyConflicts
+          expr: |
+            rate(payment_idempotency_conflict_total[5m]) > 0
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Payment idempotency key conflicts detected — possible client retry bug"
+
+    - name: nexus.infrastructure
+      rules:
+        - alert: PodCrashLooping
+          expr: |
+            rate(kube_pod_container_status_restarts_total{namespace="nexus"}[5m]) * 60 * 5 > 2
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Pod {{ $labels.pod }} is crash looping"
+
+        - alert: HpaMaxReplicasReached
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas
+            == kube_horizontalpodautoscaler_spec_max_replicas
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "HPA {{ $labels.horizontalpodautoscaler }} has reached max replicas — consider increasing"

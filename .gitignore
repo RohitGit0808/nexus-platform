@@ -1,0 +1,58 @@
+# Binaries
+/tmp/nexus-*
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go
+*/vendor/
+*/coverage.out
+*/coverage.html
+*.test
+
+# Node / TypeScript
+node_modules/
+dist/
+build/
+*.js.map
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfvars
+!*.tfvars.example
+.terraform.lock.hcl
+override.tf
+
+# Kubernetes secrets
+*-secret.yaml
+*.kubeconfig
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+.dockerignore
+
+# Logs
+*.log
+logs/
+
+# Environment files — NEVER commit these
+.env
+.env.*
+!.env.example
+
+# JWT keys
+*.pem
+*.key
+*.crt

@@ -1,0 +1,63 @@
+# Chaos Engineering with Chaos Mesh
+# Validates system resilience before production deployments
+# Run: kubectl apply -f infrastructure/kubernetes/chaos/
+---
+# Experiment 1: Random pod failure — validates HPA and self-healing
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: order-service-pod-failure
+  namespace: nexus
+  annotations:
+    description: "Kills 1 order-service pod randomly. System should self-heal in <30s."
+spec:
+  action: pod-failure
+  mode: one
+  duration: "60s"
+  selector:
+    namespaces: [nexus]
+    labelSelectors:
+      app: order-service
+  scheduler:
+    cron: "@hourly"   # run every hour in staging
+---
+# Experiment 2: Network delay — validates circuit breaker and timeouts
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: inventory-network-delay
+  namespace: nexus
+  annotations:
+    description: "Adds 200ms latency to inventory-service. Circuit breaker should open."
+spec:
+  action: delay
+  mode: all
+  selector:
+    namespaces: [nexus]
+    labelSelectors:
+      app: inventory-service
+  delay:
+    latency: "200ms"
+    correlation: "25"
+    jitter: "50ms"
+  duration: "120s"
+---
+# Experiment 3: CPU stress — validates HPA scale-out
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: api-gateway-cpu-stress
+  namespace: nexus
+  annotations:
+    description: "Applies CPU stress to api-gateway. HPA should scale out within 60s."
+spec:
+  mode: one
+  selector:
+    namespaces: [nexus]
+    labelSelectors:
+      app: api-gateway
+  stressors:
+    cpu:
+      workers: 2
+      load: 80
+  duration: "180s"

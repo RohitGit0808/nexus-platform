@@ -1,0 +1,19 @@
+apiVersion: v2
+name: nexus-platform
+description: |
+  NexusPlatform — Cloud-Native Distributed Commerce Platform.
+  Handles 1M+ orders/day with event-driven microservices, Saga orchestration,
+  CQRS/Event Sourcing, and Istio service mesh on Kubernetes.
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - microservices
+  - distributed-systems
+  - event-driven
+  - kafka
+  - kubernetes
+home: https://github.com/nexus-platform/nexus-platform
+maintainers:
+  - name: nexus-platform
+    email: platform@nexus.io

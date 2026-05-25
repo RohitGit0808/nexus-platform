@@ -1,0 +1,139 @@
+name: CD — Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deployment environment
+        required: true
+        type: choice
+        options: [staging, production]
+      service:
+        description: Service to deploy (leave empty for all)
+        required: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/nexus
+  AWS_REGION: us-east-1
+
+jobs:
+  deploy-staging:
+    name: Deploy → Staging
+    runs-on: ubuntu-latest
+    environment: staging
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_STAGING }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/amazon-eks-update-kubeconfig@v1
+        with:
+          cluster-name: nexus-staging
+          region: ${{ env.AWS_REGION }}
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.14.0
+
+      - name: Deploy all services to staging
+        run: |
+          SERVICES="api-gateway order-service inventory-service payment-service notification-service"
+          for svc in $SERVICES; do
+            echo "Deploying $svc to staging..."
+            helm upgrade --install $svc infrastructure/helm/nexus-platform \
+              --namespace nexus \
+              --create-namespace \
+              --set image.repository=${{ env.IMAGE_PREFIX }}-$svc \
+              --set image.tag=sha-${{ github.sha }} \
+              --set service.name=$svc \
+              --values infrastructure/helm/nexus-platform/values-staging.yaml \
+              --wait \
+              --timeout 5m
+          done
+
+      - name: Run smoke tests against staging
+        run: |
+          STAGING_URL=$(kubectl get svc -n istio-system istio-ingressgateway -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          curl -sf "https://${STAGING_URL}/health" || exit 1
+          echo "Smoke test passed"
+
+  deploy-production:
+    name: Deploy → Production
+    runs-on: ubuntu-latest
+    environment: production          # requires manual approval in GitHub Environments
+    needs: [deploy-staging]
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_PRODUCTION }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/amazon-eks-update-kubeconfig@v1
+        with:
+          cluster-name: nexus-production
+          region: ${{ env.AWS_REGION }}
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.14.0
+
+      - name: Progressive canary rollout — 10% traffic
+        run: |
+          helm upgrade --install api-gateway infrastructure/helm/nexus-platform \
+            --namespace nexus \
+            --set image.tag=sha-${{ github.sha }} \
+            --set canary.enabled=true \
+            --set canary.weight=10 \
+            --values infrastructure/helm/nexus-platform/values-production.yaml \
+            --wait --timeout 10m
+
+      - name: Monitor error rate (5 min canary observation)
+        run: |
+          sleep 300
+          ERROR_RATE=$(kubectl exec -n monitoring deploy/prometheus -- \
+            promtool query instant \
+            'sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m]))' \
+            | grep -oP '\d+\.\d+' | head -1)
+          if (( $(echo "$ERROR_RATE > 0.01" | bc -l) )); then
+            echo "Error rate ${ERROR_RATE} exceeds 1% threshold — aborting rollout"
+            exit 1
+          fi
+          echo "Canary healthy, error rate: ${ERROR_RATE}"
+
+      - name: Promote canary to 100%
+        run: |
+          SERVICES="api-gateway order-service inventory-service payment-service notification-service"
+          for svc in $SERVICES; do
+            helm upgrade --install $svc infrastructure/helm/nexus-platform \
+              --namespace nexus \
+              --set image.tag=sha-${{ github.sha }} \
+              --set canary.enabled=false \
+              --values infrastructure/helm/nexus-platform/values-production.yaml \
+              --wait --timeout 10m
+          done
+
+      - name: Notify Slack on success
+        if: success()
+        uses: 8398a7/action-slack@v3
+        with:
+          status: success
+          text: "Production deploy succeeded: ${{ github.sha }}"
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
+
+      - name: Notify Slack on failure + auto-rollback
+        if: failure()
+        run: |
+          helm rollback api-gateway --namespace nexus
+          echo "Rolled back api-gateway to previous release"
